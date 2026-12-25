@@ -84,8 +84,11 @@ struct ItemDetailView: View {
                             draftTitle = item.displayTitle
                             renaming = true
                         }
-                        Picker("Kind", selection: $item.kind) {
-                            ForEach(ItemKind.allCases) { Label($0.label, systemImage: $0.symbol).tag($0) }
+                        Picker("Kind", selection: Binding(
+                            get: { item.kind.id },
+                            set: { item.kindRaw = $0; item.kindSource = "reader" }
+                        )) {
+                            ForEach(Kinds.shared.all) { Label($0.name, systemImage: $0.symbol).tag($0.id) }
                         }
                         .pickerStyle(.menu)
                         PhotosPicker(selection: $photo, matching: .images) {
@@ -147,6 +150,7 @@ struct TriageView: View {
     @State private var filed = 0
     @State private var creating = false
     @State private var loaded = false
+    private let classifier = Classifier.shared
 
     private var current: LibraryItem? { index < queue.count ? queue[index] : nil }
 
@@ -202,6 +206,29 @@ struct TriageView: View {
                     }
 
                     let isFiled = !item.collections.isEmpty
+                    // A guess from the collections' existing contents, made on the device.
+                    if !isFiled, let suggested = classifier.suggestion(for: item, among: collections) {
+                        Button {
+                            withAnimation(.snappy) {
+                                Library.setMembership([item], in: suggested, member: true)
+                                filed += 1
+                                index += 1
+                            }
+                        } label: {
+                            Label("File in \(suggested.name)", systemImage: "sparkles")
+                                .font(.headline)
+                                .lineLimit(1)
+                                .frame(maxWidth: 360)
+                                .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .buttonBorderShape(.capsule)
+                        .tint(suggested.ink.color)
+                        .padding(.horizontal, 24)
+                        .padding(.bottom, 8)
+                        .accessibilityHint("Suggested from what this collection already holds")
+                        .transition(.opacity.combined(with: .scale(scale: 0.96)))
+                    }
                     Button {
                         if isFiled { filed += 1 }
                         withAnimation(.snappy) { index += 1 }
@@ -248,6 +275,10 @@ struct TriageView: View {
             let all = (try? context.fetch(FetchDescriptor<LibraryItem>(sortBy: [SortDescriptor(\.acquiredAt, order: .reverse)]))) ?? []
             queue = all.filter { $0.collections.isEmpty }
             loaded = true
+        }
+        .task(id: loaded) {
+            guard loaded else { return }
+            await classifier.suggest(for: queue, collections: collections)
         }
         .sheet(isPresented: $creating) {
             CollectionEditor(collection: nil) { created in

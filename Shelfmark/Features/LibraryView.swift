@@ -22,7 +22,7 @@ struct LibraryView: View {
     @AppStorage("library.sort") private var sort: SortOrder = .recent
     @AppStorage("library.asList") private var asList = false
     @State private var searchText = ""
-    @State private var kindFilter: ItemKind?
+    @State private var kindFilter: Kind?
     @State private var isSelecting = false
     @State private var selection: Set<String> = []
     @State private var detailItem: LibraryItem?
@@ -41,7 +41,7 @@ struct LibraryView: View {
         switch shelf {
         case .all: "Library"
         case .unsorted: "Unsorted"
-        case .kind(let kind): kind.plural
+        case .kind(let id): Kinds.shared.kind(id: id).plural
         case .collection: collection?.name ?? "Collection"
         }
     }
@@ -53,11 +53,11 @@ struct LibraryView: View {
             switch shelf {
             case .all: true
             case .unsorted: item.collections.isEmpty
-            case .kind(let kind): item.kind == kind
+            case .kind(let id): item.kindRaw == id
             case .collection(let id): item.collections.contains { $0.id == id }
             }
         }
-        if let kindFilter { result = result.filter { $0.kind == kindFilter } }
+        if let kindFilter { result = result.filter { $0.kindRaw == kindFilter.id } }
         let query = searchText.trimmingCharacters(in: .whitespaces)
         if !query.isEmpty {
             result = result.filter {
@@ -77,16 +77,24 @@ struct LibraryView: View {
         Group {
             if allItems.isEmpty {
                 WelcomeView(showsSignIn: $showsSignIn)
-            } else if items.isEmpty {
-                emptyShelf
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
+                        // The filter bar stays put when a filter matches nothing,
+                        // otherwise there is no way back out of it.
                         if shelf == .all { kindBar }
                         if shelf == .all, unsortedCount > 0, kindFilter == nil, searchText.isEmpty, !isSelecting {
                             unsortedBanner
                         }
-                        if asList { list(items) } else { grid(items) }
+                        if items.isEmpty {
+                            emptyShelf
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 64)
+                        } else if asList {
+                            list(items)
+                        } else {
+                            grid(items)
+                        }
                     }
                     .padding(.horizontal, sizeClass == .regular ? 28 : 16)
                     .padding(.bottom, 96)
@@ -135,7 +143,7 @@ struct LibraryView: View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 kindButton(nil, label: "Everything")
-                ForEach(ItemKind.allCases) { kind in
+                ForEach(Kinds.shared.all) { kind in
                     kindButton(kind, label: kind.plural)
                 }
             }
@@ -144,8 +152,8 @@ struct LibraryView: View {
         .scrollClipDisabled()
     }
 
-    private func kindButton(_ kind: ItemKind?, label: String) -> some View {
-        let isOn = kindFilter == kind
+    private func kindButton(_ kind: Kind?, label: String) -> some View {
+        let isOn = kindFilter?.id == kind?.id
         return Button {
             withAnimation(.snappy) { kindFilter = kind }
         } label: {
@@ -192,7 +200,7 @@ struct LibraryView: View {
             ForEach(items, id: \.asin) { item in
                 ItemCell(item: item, isSelecting: isSelecting, isSelected: selection.contains(item.asin))
                     .matchedTransitionSource(id: item.asin, in: zoom)
-                    .modifier(ItemInteractions(item: item, owner: self))
+                    .modifier(interactions(for: item))
             }
         }
     }
@@ -202,7 +210,7 @@ struct LibraryView: View {
             ForEach(items, id: \.asin) { item in
                 ItemRow(item: item, isSelecting: isSelecting, isSelected: selection.contains(item.asin))
                     .matchedTransitionSource(id: item.asin, in: zoom)
-                    .modifier(ItemInteractions(item: item, owner: self))
+                    .modifier(interactions(for: item))
                 Divider().padding(.leading, 66)
             }
         }
@@ -218,6 +226,14 @@ struct LibraryView: View {
         } else if collection != nil {
             ContentUnavailableView("Nothing in this collection yet", systemImage: "square.stack",
                                    description: Text("Open the library, select what belongs here, and choose Add to collection."))
+        } else if let kindFilter {
+            ContentUnavailableView {
+                Label("No \(kindFilter.plural.lowercased()) yet", systemImage: "books.vertical")
+            } description: {
+                Text("Nothing in your library is filed as \(kindFilter.plural.lowercased()).")
+            } actions: {
+                Button("Show everything") { withAnimation(.snappy) { self.kindFilter = nil } }
+            }
         } else {
             ContentUnavailableView("Nothing here", systemImage: "books.vertical",
                                    description: Text("Nothing in your library matches this view."))
@@ -303,6 +319,17 @@ struct LibraryView: View {
 
     // MARK: Actions used by cells
 
+    private func interactions(for item: LibraryItem) -> ItemInteractions {
+        ItemInteractions(
+            item: item,
+            collections: collections,
+            dragPayload: dragPayload(for: item),
+            onTap: { tapped(item) },
+            onNewCollection: { pick(for: item) },
+            onSelect: { startSelecting(with: item) }
+        )
+    }
+
     fileprivate func tapped(_ item: LibraryItem) {
         if isSelecting {
             if selection.contains(item.asin) { selection.remove(item.asin) } else { selection.insert(item.asin) }
@@ -324,32 +351,54 @@ struct LibraryView: View {
 
     fileprivate func pick(for item: LibraryItem) { pickerItems = [item] }
 
-    fileprivate var allCollections: [ShelfCollection] { collections }
 }
 
 /// Tap, long-press menu and drag, shared by the cover and list layouts.
+///
+/// It is handed plain values and closures, not the library view itself: the
+/// menu is built long after the view's body ran, and reading the view's own
+/// state from there is not safe.
 private struct ItemInteractions: ViewModifier {
     let item: LibraryItem
-    let owner: LibraryView
+    let collections: [ShelfCollection]
+    let dragPayload: String
+    let onTap: () -> Void
+    let onNewCollection: () -> Void
+    let onSelect: () -> Void
 
     func body(content: Content) -> some View {
         content
             .contentShape(.rect)
-            .onTapGesture { owner.tapped(item) }
+            .onTapGesture(perform: onTap)
             .contextMenu {
                 // Collections are right in the menu: filing something is two taps.
                 Section("Collections") {
-                    ForEach(owner.allCollections) { collection in
-                        Toggle(collection.name, isOn: Binding(
-                            get: { item.isIn(collection) },
-                            set: { Library.setMembership([item], in: collection, member: $0) }
-                        ))
+                    ForEach(collections) { collection in
+                        let isMember = item.isIn(collection)
+                        Button {
+                            // Wait for the menu to close before the cover under it changes.
+                            Task {
+                                try? await Task.sleep(for: .milliseconds(350))
+                                Library.setMembership([item], in: collection, member: !isMember)
+                            }
+                        } label: {
+                            if isMember {
+                                Label(collection.name, systemImage: "checkmark")
+                            } else {
+                                Text(collection.name)
+                            }
+                        }
                     }
-                    Button("New collection", systemImage: "plus") { owner.pick(for: item) }
+                    Button("New collection", systemImage: "plus", action: onNewCollection)
                 }
-                Button("Select", systemImage: "checkmark.circle") { owner.startSelecting(with: item) }
+                Button("Select", systemImage: "checkmark.circle", action: onSelect)
+            } preview: {
+                // Its own small view, so the menu never has to lift the live grid cell.
+                CoverView(item: item)
+                    .frame(width: 200)
+                    .padding(12)
             }
-            .draggable(owner.dragPayload(for: item)) {
+            .draggable(dragPayload) {
                 CoverView(item: item).frame(width: 90)
             }
             .accessibilityElement(children: .combine)

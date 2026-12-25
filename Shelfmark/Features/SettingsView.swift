@@ -7,6 +7,8 @@ struct SettingsView: View {
     @Query private var items: [LibraryItem]
     @State private var webPurpose: WebPurpose?
     @State private var confirmsSignOut = false
+    @AppStorage(Classifier.suggestsKey) private var suggestsCollections = true
+    @AppStorage(Classifier.labelsKey) private var labelsKinds = true
 
     private enum WebPurpose: String, Identifiable {
         case signIn, browse
@@ -45,6 +47,26 @@ struct SettingsView: View {
                 Text("Collections on your Kindle")
             } footer: {
                 Text("Collections from your Kindle account always appear here. With this on, collections you create, rename, delete or fill in Shelfmark are changed on your Amazon account too, a few seconds after each change. Off, your changes stay in the app.")
+            }
+
+            Section {
+                Toggle("Suggest a collection", isOn: $suggestsCollections)
+                Toggle("Label kinds automatically", isOn: $labelsKinds)
+                NavigationLink("Kinds") { KindsView() }
+                NavigationLink("Check suggestions") { SuggestionCheckView() }
+            } header: {
+                Text("Sorting")
+            } footer: {
+                switch Classifier.shared.availability {
+                case .ready:
+                    Text("Apple Intelligence works on this device to suggest a collection when you sort new items, and to tell books, articles, papers and your own kinds apart. Nothing is sent anywhere.")
+                case .switchedOff:
+                    Text("Turn on Apple Intelligence in the Settings app to get collection suggestions and automatic kinds. Everything is worked out on this device.")
+                case .preparing:
+                    Text("Apple Intelligence is still getting ready on this device. Suggestions and automatic kinds start once it has finished.")
+                case .unsupported:
+                    Text("Collection suggestions and automatic kinds need a device with Apple Intelligence. Without it, documents are labelled by simple rules on their titles.")
+                }
             }
 
             Section("Troubleshooting") {

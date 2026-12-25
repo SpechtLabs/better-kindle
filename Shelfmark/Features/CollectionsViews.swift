@@ -24,10 +24,10 @@ struct SidebarView: View {
                     .tag(Shelf.unsorted)
             }
             Section("Kinds") {
-                ForEach(ItemKind.allCases) { kind in
+                ForEach(Kinds.shared.all) { kind in
                     Label(kind.plural, systemImage: kind.symbol)
-                        .badge(items.count { $0.kind == kind })
-                        .tag(Shelf.kind(kind))
+                        .badge(items.count { $0.kindRaw == kind.id })
+                        .tag(Shelf.kind(kind.id))
                 }
             }
             Section("Collections") {

@@ -35,8 +35,14 @@ struct RootView: View {
             }
             #endif
             if account.isSignedIn { await account.sync(into: context) }
+            await Classifier.shared.labelKinds(in: context)
             #if DEBUG
             if UserDefaults.standard.string(forKey: "probe") == "scripts" { await account.dumpPageScripts() }
+            if let name = UserDefaults.standard.string(forKey: "addKind") {
+                // Adds a kind from the launch arguments, to test kinds without typing.
+                Kinds.shared.save(Kind(id: "test-\(name)", name: name, plural: name + "s", symbol: "envelope", style: .pdf, hint: ""))
+            }
+            if let name = UserDefaults.standard.string(forKey: "removeKind") { Kinds.shared.remove(id: "test-\(name)") }
             if UserDefaults.standard.bool(forKey: "writeTest") { await WriteTest.run(account: account, context: context) }
             if let name = UserDefaults.standard.string(forKey: "deleteLocalCollection") {
                 // Clears a collection made while testing that was never sent to Amazon.
@@ -59,8 +65,12 @@ struct RootView: View {
                 }
             }
         }
-        .onChange(of: account.status) { _, status in
+        .onChange(of: account.status) { old, status in
             if status == .needsSignIn { showsSignIn = true }
+            // New items arrive with a sync; give them a kind once it is done.
+            if case .syncing = old, status == .idle {
+                Task { await Classifier.shared.labelKinds(in: context) }
+            }
         }
         .sheet(isPresented: $showsSignIn) {
             AmazonWebSheet(purpose: .signIn)

@@ -11,9 +11,9 @@ struct CoverView: View {
         Color.clear
             .aspectRatio(Self.aspect, contentMode: .fit)
             .overlay { face }
-            .clipShape(.rect(cornerRadius: item.kind == .book ? 4 : 2))
+            .clipShape(.rect(cornerRadius: item.style == .book ? 4 : 2))
             .overlay {
-                RoundedRectangle(cornerRadius: item.kind == .book ? 4 : 2)
+                RoundedRectangle(cornerRadius: item.style == .book ? 4 : 2)
                     .strokeBorder(.black.opacity(0.12), lineWidth: 0.5)
             }
             .shadow(color: .black.opacity(0.18), radius: 5, x: 0, y: 3)
@@ -24,7 +24,7 @@ struct CoverView: View {
     private var face: some View {
         if let data = item.customCover, let image = UIImage(data: data) {
             Image(uiImage: image).resizable().scaledToFill()
-        } else if item.kind == .book {
+        } else if item.style == .book {
             if let url = item.coverURL {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image {
@@ -37,7 +37,7 @@ struct CoverView: View {
                 ClothCover(title: item.displayTitle, authors: item.authors)
             }
         } else {
-            PageCover(title: item.displayTitle, authors: item.authors, kind: item.kind)
+            PageCover(title: item.displayTitle, authors: item.authors, kind: item.style)
         }
     }
 }

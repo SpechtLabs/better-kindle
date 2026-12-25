@@ -1,9 +1,9 @@
 import Foundation
 import SwiftData
 
-/// What a library item is. Amazon only tells books and personal documents apart,
-/// so everything finer is inferred from the title and can be corrected by hand.
-nonisolated enum ItemKind: String, CaseIterable, Identifiable, Sendable {
+/// How an item's cover is drawn when it has no artwork, and the ids of the four
+/// built-in kinds. The kinds a reader sees and edits are `Kind` values.
+nonisolated enum ItemKind: String, CaseIterable, Identifiable, Codable, Sendable {
     case book, article, paper, pdf
 
     var id: String { rawValue }
@@ -63,6 +63,9 @@ final class LibraryItem {
     var isSample: Bool
     /// Amazon's own type name for the item; collection requests have to send it back.
     var amazonCategory: String?
+    /// Who chose the kind: "" for the title rules, "model" for the on-device
+    /// model, "reader" once it was picked by hand. A reader's choice is never replaced.
+    var kindSource: String = ""
     var collections: [ShelfCollection] = []
 
     init(asin: String, title: String, authors: String, kind: ItemKind, coverURL: String? = nil,
@@ -77,10 +80,12 @@ final class LibraryItem {
         self.isSample = isSample
     }
 
-    var kind: ItemKind {
-        get { ItemKind(rawValue: kindRaw) ?? .book }
-        set { kindRaw = newValue.rawValue }
+    @MainActor var kind: Kind {
+        get { Kinds.shared.kind(id: kindRaw) }
+        set { kindRaw = newValue.id }
     }
+
+    @MainActor var style: ItemKind { kind.style }
 
     var displayTitle: String {
         if let customTitle, !customTitle.isEmpty { return customTitle }
@@ -131,7 +136,8 @@ final class ShelfCollection {
 nonisolated enum Shelf: Hashable, Sendable {
     case all
     case unsorted
-    case kind(ItemKind)
+    /// A kind, by its id.
+    case kind(String)
     case collection(UUID)
 }
 
