@@ -555,7 +555,7 @@ final class AmazonAccount {
                     local.authors = item.authors
                     local.coverURLString = item.cover
                     local.isRead = item.isRead
-                    local.amazonCategory = item.category ?? local.amazonCategory
+                    if let category = item.category { local.amazonCategory = category }
                     if item.acquiredAt != nil { local.acquiredAt = date }
                 } else {
                     let local = LibraryItem(
