@@ -93,12 +93,9 @@ struct LibraryView: View {
                 }
             }
         }
-        .navigationTitle(title)
+        .navigationTitle(isSelecting ? (selection.isEmpty ? "Select items" : "\(selection.count) selected") : title)
         .searchable(text: $searchText, prompt: "Title or author")
         .toolbar { toolbar(items) }
-        .safeAreaInset(edge: .bottom) {
-            if isSelecting { selectionBar }
-        }
         .toolbarVisibility(isSelecting ? .hidden : .automatic, for: .tabBar)
         .animation(.snappy, value: isSelecting)
         .sheet(item: $detailItem) { item in
@@ -227,38 +224,8 @@ struct LibraryView: View {
         }
     }
 
-    private var selectionBar: some View {
-        let chosen = allItems.filter { selection.contains($0.asin) }
-        return HStack(spacing: 18) {
-            Text(selection.isEmpty ? "Tap covers to select" : "\(selection.count) selected")
-                .font(.subheadline.weight(.semibold))
-                .monospacedDigit()
-            Spacer(minLength: 0)
-            if let collection {
-                Button("Remove", systemImage: "minus.circle") {
-                    withAnimation(.snappy) {
-                        Library.setMembership(chosen, in: collection, member: false)
-                        selection.removeAll()
-                        isSelecting = false
-                    }
-                }
-                .disabled(selection.isEmpty)
-            }
-            Button {
-                pickerItems = chosen
-            } label: {
-                Label("Add to collection", systemImage: "square.stack.badge.plus")
-                    .labelStyle(.titleAndIcon)
-                    .font(.subheadline.weight(.semibold))
-            }
-            .disabled(selection.isEmpty)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 14)
-        .glassEffect(.regular.interactive(), in: .capsule)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 8)
-        .transition(.move(edge: .bottom).combined(with: .opacity))
+    private var chosenItems: [LibraryItem] {
+        allItems.filter { selection.contains($0.asin) }
     }
 
     @ToolbarContentBuilder
@@ -275,7 +242,40 @@ struct LibraryView: View {
                     selection.removeAll()
                 }
             }
+            // The actions sit in the system bottom bar, so the glass and the
+            // content fade under it are the system's own and stay readable.
+            if let collection {
+                ToolbarItem(placement: .bottomBar) {
+                    Button("Remove", systemImage: "minus.circle", role: .destructive) {
+                        withAnimation(.snappy) {
+                            Library.setMembership(chosenItems, in: collection, member: false)
+                            selection.removeAll()
+                            isSelecting = false
+                        }
+                    }
+                    .disabled(selection.isEmpty)
+                }
+            }
+            ToolbarSpacer(.flexible, placement: .bottomBar)
+            ToolbarItem(placement: .bottomBar) {
+                Button {
+                    pickerItems = chosenItems
+                } label: {
+                    Text("Add to collection")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.glassProminent)
+                .disabled(selection.isEmpty)
+            }
         } else if !allItems.isEmpty {
+            // Two separate glass shapes: a text pill and a round menu button.
+            // Without the spacer iOS merges them into one lopsided capsule.
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Select") { isSelecting = true }
+            }
+            ToolbarSpacer(.fixed, placement: .topBarTrailing)
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("View options", systemImage: "ellipsis") {
                     Picker("Sort by", selection: $sort) {
@@ -297,9 +297,6 @@ struct LibraryView: View {
                         .disabled(account.isSyncing)
                     }
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Select") { isSelecting = true }
             }
         }
     }
@@ -368,19 +365,13 @@ struct ItemCell: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             CoverView(item: item)
-                .overlay(alignment: .topTrailing) {
-                    if isSelected {
-                        Ribbon()
-                            .fill(.tint)
-                            .frame(width: 20, height: 38)
-                            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
-                            .padding(.trailing, 10)
-                            .transition(.move(edge: .top).combined(with: .opacity))
+                .overlay(alignment: .bottomTrailing) {
+                    if isSelecting {
+                        SelectionMark(isSelected: isSelected)
+                            .padding(7)
+                            .transition(.scale.combined(with: .opacity))
                     }
                 }
-                .opacity(isSelecting && !isSelected ? 0.55 : 1)
-                .scaleEffect(isSelected ? 0.94 : 1)
-                .animation(.snappy(duration: 0.2), value: isSelected)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.displayTitle)
                     .font(.footnote.weight(.semibold))
@@ -417,13 +408,34 @@ struct ItemRow: View {
             }
             Spacer(minLength: 0)
             if isSelecting {
-                Ribbon()
-                    .fill(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
-                    .frame(width: 14, height: 26)
+                SelectionMark(isSelected: isSelected)
             }
         }
         .padding(.vertical, 10)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// The round check mark shown on every item while selecting. Covers keep their
+/// full colour either way; only the mark changes.
+struct SelectionMark: View {
+    let isSelected: Bool
+
+    var body: some View {
+        ZStack {
+            Circle().fill(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.black.opacity(0.28)))
+            Circle().strokeBorder(.white, lineWidth: 1.5)
+            if isSelected {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .transition(.scale.combined(with: .opacity))
+            }
+        }
+        .frame(width: 24, height: 24)
+        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+        .animation(.snappy(duration: 0.18), value: isSelected)
+        .accessibilityHidden(true)
     }
 }
 
