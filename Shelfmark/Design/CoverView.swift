@@ -227,7 +227,7 @@ struct GreekedText: View {
             }
         } else {
             GeometryReader { geo in
-                let count = max(0, Int((geo.size.height + gap) / (lineHeight + gap)))
+                let count = Self.lineCount(height: geo.size.height, lineHeight: lineHeight, gap: gap)
                 VStack(alignment: .leading, spacing: gap) {
                     ForEach(0..<count, id: \.self) { index in
                         line(index, isLast: index == count - 1)
@@ -235,6 +235,17 @@ struct GreekedText: View {
                 }
             }
         }
+    }
+
+    /// How many lines fit. While a cover is being measured, for example for a
+    /// long-press preview, its size can be zero or unbounded for a moment; that
+    /// must give no lines, not a crash on converting the number.
+    static func lineCount(height: CGFloat, lineHeight: CGFloat, gap: CGFloat) -> Int {
+        let step = lineHeight + gap
+        guard height.isFinite, step.isFinite, step > 0.5 else { return 0 }
+        let fit = (height + gap) / step
+        guard fit.isFinite else { return 0 }
+        return min(200, max(0, Int(fit)))
     }
 
     private func line(_ index: Int, isLast: Bool) -> some View {
