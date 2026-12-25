@@ -11,6 +11,7 @@ struct ItemDetailView: View {
     @State private var photo: PhotosPickerItem?
     @State private var creating = false
     @State private var renaming = false
+    @State private var deleting: [LibraryItem] = []
     @State private var draftTitle = ""
 
     var body: some View {
@@ -100,6 +101,10 @@ struct ItemDetailView: View {
                         if item.customTitle != nil {
                             Button("Restore original title", systemImage: "arrow.uturn.backward") { item.customTitle = nil }
                         }
+                        if AmazonAccount.canDelete(item) {
+                            Divider()
+                            Button("Delete from Kindle…", systemImage: "trash", role: .destructive) { deleting = [item] }
+                        }
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
@@ -107,6 +112,7 @@ struct ItemDetailView: View {
                 }
             }
         }
+        .deleteFromKindleDialog(items: $deleting) { dismiss() }
         .onChange(of: photo) { _, picked in
             guard let picked else { return }
             Task {

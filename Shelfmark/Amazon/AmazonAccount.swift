@@ -192,6 +192,65 @@ final class AmazonAccount {
         }
     }
 
+    // MARK: Deleting
+
+    /// Only documents the reader sent to their Kindle can be deleted here.
+    /// Deleting a book for good would throw away a purchase.
+    static func canDelete(_ item: LibraryItem) -> Bool {
+        item.isSample || item.amazonCategory == "KindlePDoc"
+    }
+
+    /// Deletes documents from the Amazon account, and from this library once
+    /// Amazon confirms each one. Returns what went wrong, or nil.
+    func delete(_ items: [LibraryItem], in context: ModelContext) async -> String? {
+        // Sample items only exist here.
+        for item in items where item.isSample { context.delete(item) }
+        let documents = items.filter { !$0.isSample && $0.amazonCategory == "KindlePDoc" }
+        guard !documents.isEmpty else {
+            try? context.save()
+            return nil
+        }
+        guard isSignedIn else { return "Sign in to Amazon in Settings first." }
+        guard !isSyncing else { return "Shelfmark is syncing. Try again in a moment." }
+
+        status = .syncing("Deleting from your Kindle library")
+        loadContentPage()
+        switch await settle() {
+        case .signIn:
+            hasSignedIn = false
+            status = .needsSignIn
+            return "Amazon wants you to sign in again."
+        case .timedOut:
+            status = .idle
+            return "Amazon’s content page didn’t load. Check the connection and try again."
+        case .ready(let csrf):
+            do {
+                // The same request Amazon's own "Delete permanently" sends.
+                var details: [String: Any] = [:]
+                for item in documents { details[item.asin] = ["category": "KindlePDoc"] }
+                let result = try await activity("DeleteContent", ["asinDetails": details], csrf: csrf)
+                let confirmed = result["resultMap"] as? [String: Any] ?? [:]
+                var missed = 0
+                for item in documents {
+                    let answer = confirmed[item.asin]
+                    guard let answer, !(answer is NSNull), (answer as? Bool) != false else {
+                        missed += 1
+                        continue
+                    }
+                    // So the next sync doesn't try to take it out of its collections again.
+                    for collection in item.collections { collection.syncedASINs.removeAll { $0 == item.asin } }
+                    context.delete(item)
+                }
+                try? context.save()
+                status = .idle
+                return missed == 0 ? nil : "Amazon didn’t confirm ^[\(missed) document](inflect: true). Sync to see what is still there."
+            } catch {
+                status = .idle
+                return error.localizedDescription
+            }
+        }
+    }
+
     private enum ContentList {
         case books, documents
 
@@ -430,6 +489,15 @@ final class AmazonAccount {
                 let detail = (json["error"] as? String) ?? (payload["error"] as? String) ?? String(text.prefix(160))
                 throw SyncError(message: "Amazon didn't return a list of items: \(detail)")
             }
+            #if DEBUG
+            if start == 0, UserDefaults.standard.string(forKey: "probe") == "item", let first = items.first,
+               let data = try? JSONSerialization.data(withJSONObject: first, options: [.prettyPrinted, .sortedKeys]) {
+                // Saves one raw item, to see which fields Amazon sends.
+                let folder = URL.documentsDirectory.appending(path: "probe")
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? data.write(to: folder.appending(path: "item-\(first["category"] as? String ?? "unknown").json"))
+            }
+            #endif
             result += items.compactMap(Self.parse)
             let hasMore = payload["hasMoreItems"] as? Bool ?? (items.count == batch)
             if items.isEmpty || !hasMore { break }

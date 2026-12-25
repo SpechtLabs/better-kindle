@@ -23,6 +23,7 @@ struct LibraryView: View {
     @AppStorage("library.asList") private var asList = false
     @State private var searchText = ""
     @State private var kindFilter: Kind?
+    @State private var deleting: [LibraryItem] = []
     @State private var isSelecting = false
     @State private var selection: Set<String> = []
     @State private var detailItem: LibraryItem?
@@ -117,6 +118,10 @@ struct LibraryView: View {
             }
         }
         .sheet(item: $editingCollection) { CollectionEditor(collection: $0) }
+        .deleteFromKindleDialog(items: $deleting) {
+            isSelecting = false
+            selection.removeAll()
+        }
         .sheet(isPresented: $showsSignIn) { AmazonWebSheet(purpose: .signIn) }
         .fullScreenCover(isPresented: $showsTriage) { TriageView() }
         #if DEBUG
@@ -272,6 +277,12 @@ struct LibraryView: View {
                     .disabled(selection.isEmpty)
                 }
             }
+            ToolbarItem(placement: .bottomBar) {
+                Button("Delete from Kindle", systemImage: "trash", role: .destructive) {
+                    deleting = chosenItems
+                }
+                .disabled(!chosenItems.contains(where: AmazonAccount.canDelete))
+            }
             ToolbarSpacer(.flexible, placement: .bottomBar)
             ToolbarItem(placement: .bottomBar) {
                 Button {
@@ -326,7 +337,8 @@ struct LibraryView: View {
             dragPayload: dragPayload(for: item),
             onTap: { tapped(item) },
             onNewCollection: { pick(for: item) },
-            onSelect: { startSelecting(with: item) }
+            onSelect: { startSelecting(with: item) },
+            onDelete: AmazonAccount.canDelete(item) ? { deleting = [item] } : nil
         )
     }
 
@@ -365,6 +377,8 @@ private struct ItemInteractions: ViewModifier {
     let onTap: () -> Void
     let onNewCollection: () -> Void
     let onSelect: () -> Void
+    /// Nil for items that can't be deleted, such as books.
+    let onDelete: (() -> Void)?
 
     func body(content: Content) -> some View {
         content
@@ -392,6 +406,9 @@ private struct ItemInteractions: ViewModifier {
                     Button("New collection", systemImage: "plus", action: onNewCollection)
                 }
                 Button("Select", systemImage: "checkmark.circle", action: onSelect)
+                if let onDelete {
+                    Button("Delete from Kindle…", systemImage: "trash", role: .destructive, action: onDelete)
+                }
             } preview: {
                 // Its own small view, so the menu never has to lift the live grid cell.
                 CoverView(item: item)
