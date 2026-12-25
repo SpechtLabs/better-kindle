@@ -1,0 +1,506 @@
+import SwiftData
+import SwiftUI
+
+enum SortOrder: String, CaseIterable, Identifiable {
+    case recent = "Newest first"
+    case title = "Title"
+    case author = "Author"
+
+    var id: String { rawValue }
+}
+
+/// A shelf of covers: the whole library, one kind, the unsorted pile, or a collection.
+struct LibraryView: View {
+    let shelf: Shelf
+
+    @Environment(\.modelContext) private var context
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(AmazonAccount.self) private var account
+    @Query(sort: \LibraryItem.acquiredAt, order: .reverse) private var allItems: [LibraryItem]
+    @Query(sort: \ShelfCollection.name) private var collections: [ShelfCollection]
+
+    @AppStorage("library.sort") private var sort: SortOrder = .recent
+    @AppStorage("library.asList") private var asList = false
+    @State private var searchText = ""
+    @State private var kindFilter: ItemKind?
+    @State private var isSelecting = false
+    @State private var selection: Set<String> = []
+    @State private var detailItem: LibraryItem?
+    @State private var pickerItems: [LibraryItem]?
+    @State private var showsTriage = false
+    @State private var showsSignIn = false
+    @State private var editingCollection: ShelfCollection?
+    @Namespace private var zoom
+
+    private var collection: ShelfCollection? {
+        if case .collection(let id) = shelf { return collections.first { $0.id == id } }
+        return nil
+    }
+
+    private var title: String {
+        switch shelf {
+        case .all: "Library"
+        case .unsorted: "Unsorted"
+        case .kind(let kind): kind.plural
+        case .collection: collection?.name ?? "Collection"
+        }
+    }
+
+    private var unsortedCount: Int { allItems.count { $0.collections.isEmpty } }
+
+    private var visible: [LibraryItem] {
+        var result = allItems.filter { item in
+            switch shelf {
+            case .all: true
+            case .unsorted: item.collections.isEmpty
+            case .kind(let kind): item.kind == kind
+            case .collection(let id): item.collections.contains { $0.id == id }
+            }
+        }
+        if let kindFilter { result = result.filter { $0.kind == kindFilter } }
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        if !query.isEmpty {
+            result = result.filter {
+                $0.displayTitle.localizedCaseInsensitiveContains(query) || $0.authors.localizedCaseInsensitiveContains(query)
+            }
+        }
+        switch sort {
+        case .recent: break
+        case .title: result.sort { $0.displayTitle.localizedCaseInsensitiveCompare($1.displayTitle) == .orderedAscending }
+        case .author: result.sort { $0.authors.localizedCaseInsensitiveCompare($1.authors) == .orderedAscending }
+        }
+        return result
+    }
+
+    var body: some View {
+        let items = visible
+        Group {
+            if allItems.isEmpty {
+                WelcomeView(showsSignIn: $showsSignIn)
+            } else if items.isEmpty {
+                emptyShelf
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if shelf == .all { kindBar }
+                        if shelf == .all, unsortedCount > 0, kindFilter == nil, searchText.isEmpty, !isSelecting {
+                            unsortedBanner
+                        }
+                        if asList { list(items) } else { grid(items) }
+                    }
+                    .padding(.horizontal, sizeClass == .regular ? 28 : 16)
+                    .padding(.bottom, 96)
+                }
+            }
+        }
+        .navigationTitle(title)
+        .searchable(text: $searchText, prompt: "Title or author")
+        .toolbar { toolbar(items) }
+        .safeAreaInset(edge: .bottom) {
+            if isSelecting { selectionBar }
+        }
+        .toolbarVisibility(isSelecting ? .hidden : .automatic, for: .tabBar)
+        .animation(.snappy, value: isSelecting)
+        .sheet(item: $detailItem) { item in
+            ItemDetailView(item: item)
+                .navigationTransition(.zoom(sourceID: item.asin, in: zoom))
+        }
+        .sheet(isPresented: Binding(get: { pickerItems != nil }, set: { if !$0 { pickerItems = nil } })) {
+            CollectionPickerSheet(items: pickerItems ?? []) {
+                isSelecting = false
+                selection.removeAll()
+            }
+        }
+        .sheet(item: $editingCollection) { CollectionEditor(collection: $0) }
+        .sheet(isPresented: $showsSignIn) { AmazonWebSheet(purpose: .signIn) }
+        .fullScreenCover(isPresented: $showsTriage) { TriageView() }
+        #if DEBUG
+        .task {
+            // Lets a screen be opened straight from the launch arguments, for screenshots.
+            guard shelf == .all, let demo = UserDefaults.standard.string(forKey: "demo") else { return }
+            try? await Task.sleep(for: .milliseconds(600))
+            switch demo {
+            case "triage": showsTriage = true
+            case "detail": detailItem = allItems.dropFirst(3).first
+            case "select":
+                isSelecting = true
+                selection = Set(allItems.prefix(5).dropFirst(1).map(\.asin))
+            case "picker": pickerItems = Array(allItems.prefix(3))
+            default: break
+            }
+        }
+        #endif
+    }
+
+    // MARK: Pieces
+
+    private var kindBar: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                kindButton(nil, label: "Everything")
+                ForEach(ItemKind.allCases) { kind in
+                    kindButton(kind, label: kind.plural)
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .scrollClipDisabled()
+    }
+
+    private func kindButton(_ kind: ItemKind?, label: String) -> some View {
+        let isOn = kindFilter == kind
+        return Button {
+            withAnimation(.snappy) { kindFilter = kind }
+        } label: {
+            Text(label)
+                .font(.subheadline.weight(isOn ? .semibold : .regular))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .foregroundStyle(isOn ? Color(.systemBackground) : .primary)
+                .background(isOn ? AnyShapeStyle(.primary) : AnyShapeStyle(.quaternary), in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private var unsortedBanner: some View {
+        HStack(spacing: 14) {
+            // The ribbon hangs from the top edge, like one in a book.
+            Ribbon()
+                .fill(.tint)
+                .frame(width: 14, height: 36)
+                .frame(maxHeight: .infinity, alignment: .top)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("^[\(unsortedCount) item](inflect: true) not in a collection")
+                    .font(.subheadline.weight(.semibold))
+                Text("Go through them one at a time.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 14)
+            Spacer(minLength: 0)
+            Button("Sort now") { showsTriage = true }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+        }
+        .padding(.leading, 18)
+        .padding(.trailing, 12)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 16))
+    }
+
+    private func grid(_ items: [LibraryItem]) -> some View {
+        let minimum: CGFloat = sizeClass == .regular ? 124 : 100
+        return LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum), spacing: 18, alignment: .top)], spacing: 22) {
+            ForEach(items, id: \.asin) { item in
+                ItemCell(item: item, isSelecting: isSelecting, isSelected: selection.contains(item.asin))
+                    .matchedTransitionSource(id: item.asin, in: zoom)
+                    .modifier(ItemInteractions(item: item, owner: self))
+            }
+        }
+    }
+
+    private func list(_ items: [LibraryItem]) -> some View {
+        LazyVStack(spacing: 0) {
+            ForEach(items, id: \.asin) { item in
+                ItemRow(item: item, isSelecting: isSelecting, isSelected: selection.contains(item.asin))
+                    .matchedTransitionSource(id: item.asin, in: zoom)
+                    .modifier(ItemInteractions(item: item, owner: self))
+                Divider().padding(.leading, 66)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var emptyShelf: some View {
+        if !searchText.isEmpty {
+            ContentUnavailableView.search(text: searchText)
+        } else if shelf == .unsorted {
+            ContentUnavailableView("Everything has a place", systemImage: "checkmark.circle",
+                                   description: Text("New books and documents show up here until you file them."))
+        } else if collection != nil {
+            ContentUnavailableView("Nothing in this collection yet", systemImage: "square.stack",
+                                   description: Text("Open the library, select what belongs here, and choose Add to collection."))
+        } else {
+            ContentUnavailableView("Nothing here", systemImage: "books.vertical",
+                                   description: Text("Nothing in your library matches this view."))
+        }
+    }
+
+    private var selectionBar: some View {
+        let chosen = allItems.filter { selection.contains($0.asin) }
+        return HStack(spacing: 18) {
+            Text(selection.isEmpty ? "Tap covers to select" : "\(selection.count) selected")
+                .font(.subheadline.weight(.semibold))
+                .monospacedDigit()
+            Spacer(minLength: 0)
+            if let collection {
+                Button("Remove", systemImage: "minus.circle") {
+                    withAnimation(.snappy) {
+                        Library.setMembership(chosen, in: collection, member: false)
+                        selection.removeAll()
+                        isSelecting = false
+                    }
+                }
+                .disabled(selection.isEmpty)
+            }
+            Button {
+                pickerItems = chosen
+            } label: {
+                Label("Add to collection", systemImage: "square.stack.badge.plus")
+                    .labelStyle(.titleAndIcon)
+                    .font(.subheadline.weight(.semibold))
+            }
+            .disabled(selection.isEmpty)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .transition(.move(edge: .bottom).combined(with: .opacity))
+    }
+
+    @ToolbarContentBuilder
+    private func toolbar(_ items: [LibraryItem]) -> some ToolbarContent {
+        if isSelecting {
+            ToolbarItem(placement: .topBarLeading) {
+                Button(selection.count == items.count ? "Select none" : "Select all") {
+                    selection = selection.count == items.count ? [] : Set(items.map(\.asin))
+                }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") {
+                    isSelecting = false
+                    selection.removeAll()
+                }
+            }
+        } else if !allItems.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu("View options", systemImage: "ellipsis") {
+                    Picker("Sort by", selection: $sort) {
+                        ForEach(SortOrder.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    Picker("Show as", selection: $asList) {
+                        Label("Covers", systemImage: "square.grid.2x2").tag(false)
+                        Label("List", systemImage: "list.bullet").tag(true)
+                    }
+                    if let collection {
+                        Divider()
+                        Button("Rename or recolor", systemImage: "pencil") { editingCollection = collection }
+                    }
+                    if account.isSignedIn {
+                        Divider()
+                        Button("Sync with Amazon", systemImage: "arrow.triangle.2.circlepath") {
+                            Task { await account.sync(into: context) }
+                        }
+                        .disabled(account.isSyncing)
+                    }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Select") { isSelecting = true }
+            }
+        }
+    }
+
+    // MARK: Actions used by cells
+
+    fileprivate func tapped(_ item: LibraryItem) {
+        if isSelecting {
+            if selection.contains(item.asin) { selection.remove(item.asin) } else { selection.insert(item.asin) }
+        } else {
+            detailItem = item
+        }
+    }
+
+    fileprivate func dragPayload(for item: LibraryItem) -> String {
+        // Dragging one of several selected covers carries the whole selection.
+        if isSelecting, selection.contains(item.asin) { return DragPayload.encode(Array(selection)) }
+        return DragPayload.encode([item.asin])
+    }
+
+    fileprivate func startSelecting(with item: LibraryItem) {
+        isSelecting = true
+        selection.insert(item.asin)
+    }
+
+    fileprivate func pick(for item: LibraryItem) { pickerItems = [item] }
+
+    fileprivate var allCollections: [ShelfCollection] { collections }
+}
+
+/// Tap, long-press menu and drag, shared by the cover and list layouts.
+private struct ItemInteractions: ViewModifier {
+    let item: LibraryItem
+    let owner: LibraryView
+
+    func body(content: Content) -> some View {
+        content
+            .contentShape(.rect)
+            .onTapGesture { owner.tapped(item) }
+            .contextMenu {
+                // Collections are right in the menu: filing something is two taps.
+                Section("Collections") {
+                    ForEach(owner.allCollections) { collection in
+                        Toggle(collection.name, isOn: Binding(
+                            get: { item.isIn(collection) },
+                            set: { Library.setMembership([item], in: collection, member: $0) }
+                        ))
+                    }
+                    Button("New collection", systemImage: "plus") { owner.pick(for: item) }
+                }
+                Button("Select", systemImage: "checkmark.circle") { owner.startSelecting(with: item) }
+            }
+            .draggable(owner.dragPayload(for: item)) {
+                CoverView(item: item).frame(width: 90)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
+struct ItemCell: View {
+    let item: LibraryItem
+    var isSelecting = false
+    var isSelected = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            CoverView(item: item)
+                .overlay(alignment: .topTrailing) {
+                    if isSelected {
+                        Ribbon()
+                            .fill(.tint)
+                            .frame(width: 20, height: 38)
+                            .shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+                            .padding(.trailing, 10)
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .opacity(isSelecting && !isSelected ? 0.55 : 1)
+                .scaleEffect(isSelected ? 0.94 : 1)
+                .animation(.snappy(duration: 0.2), value: isSelected)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.displayTitle)
+                    .font(.footnote.weight(.semibold))
+                    .lineLimit(2)
+                if !item.authors.isEmpty {
+                    Text(item.authors)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                InkDots(collections: item.collections)
+            }
+        }
+        .accessibilityLabel("\(item.displayTitle), \(item.kind.label)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+struct ItemRow: View {
+    let item: LibraryItem
+    var isSelecting = false
+    var isSelected = false
+
+    var body: some View {
+        HStack(spacing: 14) {
+            CoverView(item: item).frame(width: 52)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.displayTitle).font(.subheadline.weight(.semibold)).lineLimit(2)
+                Text(item.authors.isEmpty ? item.kind.label : "\(item.kind.label), \(item.authors)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                InkDots(collections: item.collections)
+            }
+            Spacer(minLength: 0)
+            if isSelecting {
+                Ribbon()
+                    .fill(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary))
+                    .frame(width: 14, height: 26)
+            }
+        }
+        .padding(.vertical, 10)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+/// One dot per collection, in that collection's ink.
+struct InkDots: View {
+    let collections: [ShelfCollection]
+
+    var body: some View {
+        if !collections.isEmpty {
+            HStack(spacing: 4) {
+                ForEach(collections.sorted { $0.name < $1.name }.prefix(6)) { collection in
+                    Circle().fill(collection.ink.color).frame(width: 7, height: 7)
+                }
+            }
+            .padding(.top, 1)
+            .accessibilityLabel("In " + collections.map(\.name).sorted().joined(separator: ", "))
+        }
+    }
+}
+
+/// First launch, before there is a library.
+struct WelcomeView: View {
+    @Binding var showsSignIn: Bool
+    @Environment(\.modelContext) private var context
+    @Environment(AmazonAccount.self) private var account
+
+    var body: some View {
+        VStack(spacing: 28) {
+            Spacer()
+            HStack(alignment: .bottom, spacing: -22) {
+                PageCover(title: "Everything you sent to your Kindle", authors: "Articles", kind: .article)
+                    .frame(width: 104, height: 152)
+                    .clipShape(.rect(cornerRadius: 2))
+                    .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                    .rotationEffect(.degrees(-7))
+                ClothCover(title: "And every book", authors: "Books")
+                    .frame(width: 112, height: 164)
+                    .clipShape(.rect(cornerRadius: 4))
+                    .shadow(color: .black.opacity(0.25), radius: 10, y: 5)
+                    .zIndex(1)
+                PageCover(title: "Filed where you can find them", authors: "Papers", kind: .paper)
+                    .frame(width: 104, height: 152)
+                    .clipShape(.rect(cornerRadius: 2))
+                    .shadow(color: .black.opacity(0.2), radius: 8, y: 4)
+                    .rotationEffect(.degrees(7))
+            }
+            VStack(spacing: 8) {
+                Text("Your Kindle library, in order")
+                    .font(.title2.weight(.bold))
+                    .multilineTextAlignment(.center)
+                Text("Sign in to Amazon to bring in your books and the documents you sent to your Kindle.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            VStack(spacing: 12) {
+                Button {
+                    showsSignIn = true
+                } label: {
+                    Text("Sign in to Amazon").font(.headline).frame(maxWidth: 300).padding(.vertical, 6)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+
+                Button("Try it with a sample library") {
+                    withAnimation { SampleLibrary.load(into: context) }
+                }
+                .font(.subheadline)
+            }
+            if case .failed(let message) = account.status {
+                Text(message).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
+            } else if case .syncing(let step) = account.status {
+                ProgressView(step)
+            }
+            Spacer()
+            Spacer()
+        }
+        .padding(32)
+    }
+}
