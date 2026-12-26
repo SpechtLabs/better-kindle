@@ -13,6 +13,7 @@
   <a href="https://github.com/SpechtLabs/shelfmark/actions/workflows/ci.yml"><img src="https://github.com/SpechtLabs/shelfmark/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/iOS%20and%20iPadOS-26%2B-black" alt="iOS and iPadOS 26 or later">
   <img src="https://img.shields.io/badge/Swift-6-orange" alt="Swift 6">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="Apache 2.0 license"></a>
 </p>
 
 <p align="center">
@@ -129,3 +130,8 @@ To look around without an Amazon account, run it in the Simulator and choose
   `.github/ci/ExportOptions.plist` changed to yours.
 
 </details>
+
+## License
+
+Shelfmark is open source under the [Apache License 2.0](LICENSE). You can use,
+change and share it, as long as you keep the license and copyright notices.
